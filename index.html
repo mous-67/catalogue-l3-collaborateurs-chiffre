@@ -1,0 +1,267 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex,nofollow"><meta name="theme-color" content="#103c2b"><title>L3 Médical · Espace collaborateurs</title>
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:#f6f8f4;color:#103c2b;font:16px/1.5 system-ui,-apple-system,sans-serif}#gate{min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px}.card{background:white;border:1px solid #d7e3d8;border-radius:16px;padding:clamp(24px,6vw,48px);width:min(100%,440px);box-shadow:0 10px 40px #173c2410}.brand{font-weight:750;letter-spacing:.01em;border-left:5px solid #fdef42;padding-left:10px}.card h1{font-size:1.85rem;line-height:1.15;letter-spacing:-.03em;margin:30px 0 10px}.card p{color:#42574b}.card label{display:block;font-weight:650;margin:24px 0 6px}.card input,.card button{width:100%;padding:12px 14px;font:inherit;border-radius:7px}.card input{border:1px solid #73887b}.card button{margin-top:12px;background:#006b43;color:white;font-weight:700;border:0;cursor:pointer}.card button:disabled{opacity:.65}.card #status{min-height:1.5em;margin-bottom:0}#workspace{position:fixed;inset:0;width:100%;height:100%;height:100dvh;border:0;background:white}#lock{position:fixed;z-index:2;bottom:max(10px,env(safe-area-inset-bottom));right:12px;padding:7px 12px;border:1px solid #b0c7ba;border-radius:30px;background:#f7fbf8;color:#103c2b;font:600 12px/1.3 system-ui;cursor:pointer}
+</style></head><body><main id="gate"><section class="card" aria-labelledby="title"><div class="brand">L3 Médical</div><h1 id="title">Espace collaborateurs</h1><p>Entrez le mot de passe communiqué par votre équipe pour ouvrir le catalogue.</p><form id="form"><label for="password">Mot de passe</label><input id="password" name="password" type="password" required autocomplete="current-password" autocapitalize="none" spellcheck="false"><button id="unlock" type="submit">Déverrouiller</button></form><p id="status" role="status" aria-live="polite"></p><noscript>Activez JavaScript pour ouvrir le catalogue.</noscript></section></main><button id="lock" type="button" hidden>Verrouiller</button><script>(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const base = new URL('./', location.href);
+  const utf8 = new TextEncoder(), decoder = new TextDecoder();
+  const magic = utf8.encode('L3GH001\n');
+  const draftAAD = utf8.encode('L3GH/draft/v1');
+  const draftName = 'medical-l3-container-v2';
+  let session = null, frame = null, frameTimer = 0;
+  const setStatus = message => { $('status').textContent = message; };
+  const hex = bytes => Array.from(bytes, value => value.toString(16).padStart(2,'0')).join('');
+  const entropy = length => crypto.getRandomValues(new Uint8Array(length));
+  function to64(data) {
+    let str = '';
+    for (let at = 0; at < data.length; at += 8192) str += String.fromCharCode(...data.subarray(at, at+8192));
+    return btoa(str);
+  }
+  const from64 = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
+  const currentHash = () => location.hash || '#premier-conteneur';
+  function frameHash(hash) {
+    if (session && hash && hash !== location.hash) history.replaceState(null,'',location.pathname + location.search + hash);
+  }
+  window.addEventListener('hashchange', () => {
+    if (frame && frame.contentWindow.location.pathname.startsWith(base.pathname + 'app/') &&
+        frame.contentWindow.location.hash !== currentHash()) frame.contentWindow.location.hash = currentHash();
+  });
+  function extract(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const length = new DataView(buffer).getUint32(0);
+    const start = 4 + length;
+    if (start > bytes.length) throw Error('Index invalide.');
+    const rows = JSON.parse(decoder.decode(bytes.subarray(4,start)));
+    const map = new Map();
+    for (const [path,mime,offset,size] of rows) {
+      if (typeof path !== 'string' || !path || map.has(path) || typeof mime !== 'string' ||
+          !Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(size) || size < 0 ||
+          size > bytes.length - start - offset) throw Error('Ressource invalide.');
+      const raw = bytes.subarray(start+offset,start+offset+size);
+      let contents = raw;
+      if (path === 'index.html') {
+        const bridge = '<meta name="referrer" content="no-referrer"><script>(' + installInFrame.toString() + ')();<' + '/script>';
+        const html = decoder.decode(raw);
+        if (!/<head\b[^>]*>/i.test(html)) throw Error('La page du catalogue est incomplète.');
+        // document.write in the authorized frame does not give deferred scripts
+        // consistent startup timing across engines. Run the site's classic
+        // deferred scripts in their declared order after its markup is parsed.
+        const ordered = [];
+        const markup = html.replace(/<script\b[^>]*>\s*<\/script\s*>/gi, tag => {
+          if (!/\sdefer(?:\s|=|>)/i.test(tag) || !/\ssrc\s*=/i.test(tag) || /\s(?:type|async)\s*=/i.test(tag)) return tag;
+          ordered.push(tag.replace(/\sdefer(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/i,''));
+          return '';
+        });
+        const scripts = ordered.join('\n');
+        const body = /<\/body\s*>/i.test(markup) ? markup.replace(/<\/body\s*>/i, match => scripts + match) : markup + scripts;
+        contents = body.replace(/<head\b[^>]*>/i, match => match + bridge);
+      } else if (path === 'sim.js' || path === 'saved-containers.js') {
+        contents = decoder.decode(raw)
+          .replace(/\blocalStorage\.(getItem|setItem|removeItem)\(/g, 'window.__l3Draft.$1(')
+          .replaceAll("location.protocol === 'file:'", "(document.documentElement.dataset.publication === 'github-pages' || location.protocol === 'file:')");
+      }
+      map.set(path,new Blob([contents],{type:mime}));
+    }
+    if (!map.has('index.html')) throw Error('Index du catalogue absent.');
+    return map;
+  }
+  // This function is inserted as the first script of the decrypted document.
+  function installInFrame() {
+    document.documentElement.dataset.publication = 'github-pages';
+    const access = parent.__l3Gate(window);
+    window.__l3Draft = access.storage;
+    const sync = () => access.route(location.hash);
+    addEventListener('hashchange',sync);
+    for (const name of ['pushState','replaceState']) {
+      const original = history[name];
+      history[name] = function(...args) {
+        const result = original.apply(this,args);
+        sync();
+        return result;
+      };
+    }
+  }
+  window.__l3Gate = child => {
+    const active = session;
+    if (!active || !frame || child !== frame.contentWindow) throw Error('Session expirée.');
+    clearTimeout(frameTimer);
+    return {storage:active.storage,route:hash => { if (session === active) frameHash(hash); }};
+  };
+  function waitFor(operation, ms, message) {
+    let timer;
+    const deadline = new Promise((_,reject) => { timer = setTimeout(() => reject(Error(message)),ms); });
+    return Promise.race([operation,deadline]).finally(() => clearTimeout(timer));
+  }
+  async function setupWorker() {
+    if (!window.isSecureContext || !navigator.serviceWorker || !crypto.subtle)
+      throw Error('Ouvrez le site en HTTPS, ou utilisez le serveur de prévisualisation localhost.');
+    await navigator.serviceWorker.register(new URL('sw.js',base).href,{scope:base.pathname,updateViaCache:'none'});
+    await waitFor(navigator.serviceWorker.ready,15000,'Le navigateur ne peut pas activer le catalogue. Rechargez la page.');
+    const ourWorker = () => navigator.serviceWorker.controller?.scriptURL === new URL('sw.js',base).href;
+    if (!ourWorker()) {
+      let changed;
+      try {
+        await waitFor(new Promise(resolve => {
+          changed = () => { if (ourWorker()) resolve(); };
+          navigator.serviceWorker.addEventListener('controllerchange',changed);
+          changed();
+        }),12000,'Rechargez la page pour terminer la première ouverture.');
+      } finally { navigator.serviceWorker.removeEventListener('controllerchange',changed); }
+    }
+  }
+  if (navigator.serviceWorker) navigator.serviceWorker.addEventListener('message', event => {
+    const {data,ports,source} = event;
+    if (!ports.length || !data || !source || source.scriptURL !== new URL('sw.js',base).href) return;
+    const known = session && data.token === session.token;
+    if (data.type === 'l3-confirm') {
+      const ok = Boolean(known && session.proof && data.proof === session.proof && typeof data.clientId === 'string' && data.clientId);
+      if (ok) { session.clientId = data.clientId; session.proof = null; }
+      ports[0].postMessage({ok});
+    } else if (data.type === 'l3-read') {
+      const blob = known && session.clientId && data.clientId === session.clientId && session.assets.get(data.path);
+      ports[0].postMessage(blob ? {blob} : {});
+    } else return;
+    ports[0].close();
+  });
+  window.addEventListener('message', event => {
+    if (!frame || !session || event.origin !== location.origin || event.source !== frame.contentWindow ||
+        !event.data || event.data.token !== session.token) return;
+    if (event.data.type === 'l3-frame-error') { frameFailed(); return; }
+    if (event.data.type !== 'l3-frame-ready' || !session.proof) return;
+    event.source.postMessage({type:'l3-start',token:session.token,proof:session.proof},location.origin);
+  });
+  async function informWorker(token) {
+    const {port1,port2} = new MessageChannel();
+    try {
+      const reply = new Promise(resolve => { port1.onmessage = e => resolve(e.data?.ok); });
+      navigator.serviceWorker.controller.postMessage({type:'l3-open',token},[port2]);
+      if (!await waitFor(reply,8000,'Le catalogue ne répond pas. Rechargez la page.')) throw Error('Impossible d’ouvrir la session dans cet onglet.');
+    } finally { port1.close(); }
+  }
+  const params = salt => ({name:'PBKDF2',hash:'SHA-256',iterations:600000,salt});
+  async function openBundle(material) {
+    const res = await fetch(new URL('coffre.bin',base),{cache:'no-store',credentials:'same-origin'});
+    if (!res.ok) throw Error('Le catalogue chiffré est inaccessible. Vérifiez votre connexion.');
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (bytes.length < 52 || !magic.every((v,i) => v === bytes[i])) throw Error('Le fichier du catalogue est incomplet.');
+    const aes = await crypto.subtle.deriveKey(params(bytes.subarray(8,24)),material,{name:'AES-GCM',length:256},false,['decrypt']);
+    let plain;
+    try { plain = await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.subarray(24,36),additionalData:magic},aes,bytes.subarray(36)); }
+    catch { throw Error('Mot de passe incorrect ou catalogue endommagé.'); }
+    return extract(plain);
+  }
+  async function makeDraft(material) {
+    // Stable per publication path so a revised catalogue can reopen an existing
+    // encrypted draft. Changing the password selects a new storage slot.
+    const realm = utf8.encode('L3GH/draft/v1|' + base.href);
+    const keyBytes = new Uint8Array(await crypto.subtle.deriveBits(params(realm),material,512));
+    const slot = 'l3-coffre-v1-' + hex(keyBytes.subarray(32,48));
+    const key = await crypto.subtle.importKey('raw',keyBytes.subarray(0,32),'AES-GCM',false,['encrypt','decrypt']);
+    keyBytes.fill(0);
+    let value = null, writeError = false, generation = 0, pending = Promise.resolve(), lastEncoded = null;
+    async function refresh(raw) {
+      const revision = ++generation;
+      let loaded = null;
+      if (raw) {
+        const bytes = from64(raw);
+        const clear = await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.subarray(0,12),additionalData:draftAAD},key,bytes.subarray(12));
+        loaded = decoder.decode(clear);
+      }
+      if (revision === generation) { value = loaded; lastEncoded = raw; }
+    }
+    try { await refresh(localStorage.getItem(slot)); } catch { writeError = true; }
+    function reportFailure() {
+      writeError = true;
+      const label = frame?.contentDocument?.querySelector('.ms-save');
+      if (label) label.textContent = 'Sauvegarde locale indisponible sur cet appareil.';
+    }
+    const onStorage = event => {
+      if (event.key === slot || event.key === null) refresh(event.newValue).catch(reportFailure);
+    };
+    window.addEventListener('storage',onStorage);
+    function store(nextValue) {
+      if (writeError) throw Error('Sauvegarde locale indisponible.');
+      value = nextValue;
+      const revision = ++generation;
+      pending = pending.then(async () => {
+        if (revision !== generation) return;
+        const observed = localStorage.getItem(slot);
+        if (observed !== lastEncoded) {
+          await refresh(observed);
+          return;
+        }
+        const iv = entropy(12);
+        const encrypted = new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:draftAAD},key,utf8.encode(nextValue)));
+        if (revision !== generation || localStorage.getItem(slot) !== observed) return;
+        const joined = new Uint8Array(12 + encrypted.length);
+        joined.set(iv); joined.set(encrypted,12);
+        const encoded = to64(joined);
+        localStorage.setItem(slot,encoded);
+        lastEncoded = encoded;
+      }).catch(reportFailure);
+    }
+    return {
+      storage:{
+        getItem:name => name === draftName ? value : null,
+        setItem:(name, v) => { if (name === draftName) store(String(v)); }
+      },
+      dispose:() => { window.removeEventListener('storage',onStorage); return pending; }
+    };
+  }
+  function frameFailed() {
+    lock().then(() => setStatus('Le catalogue n’a pas pu démarrer. Rechargez la page et réessayez.'));
+  }
+  async function lock() {
+    clearTimeout(frameTimer);
+    const old = session;
+    session = null;
+    if (frame) { frame.remove(); frame = null; }
+    $('gate').hidden = false; $('lock').hidden = true;
+    $('password').value = '';
+    if (old) {
+      old.assets.clear();
+      await old.dispose();
+    }
+    setStatus('Catalogue verrouillé.');
+    $('password').focus();
+  }
+  $('lock').addEventListener('click',lock);
+  // A page restored from the back-forward cache must ask for its key again.
+  addEventListener('pageshow',event => { if (event.persisted && session) lock(); });
+  $('form').addEventListener('submit',async event => {
+    event.preventDefault();
+    if ($('unlock').disabled) return;
+    $('unlock').disabled = true;
+    let draft;
+    try {
+      setStatus('Ouverture du catalogue…');
+      await setupWorker();
+      const entered = utf8.encode($('password').value);
+      $('password').value = '';
+      const material = await crypto.subtle.importKey('raw',entered,'PBKDF2',false,['deriveKey','deriveBits']);
+      entered.fill(0);
+      const assets = await openBundle(material);
+      draft = await makeDraft(material);
+      const token = hex(entropy(16));
+      session = {...draft,token,assets,proof:hex(entropy(16)),clientId:null};
+      await informWorker(token);
+      frame = document.createElement('iframe');
+      frame.id = 'workspace'; frame.title = 'Catalogue et simulateur L3 Médical';
+      frame.allow = 'web-share; clipboard-write'; frame.referrerPolicy = 'no-referrer';
+      frame.src = new URL('app/' + token + '/_gate' + currentHash(),base).href;
+      if (!location.hash) frameHash(currentHash());
+      $('gate').hidden = true; $('lock').hidden = false;
+      frameTimer = setTimeout(frameFailed,20000);
+      document.body.insertBefore(frame,$('lock'));
+      setStatus('');
+    } catch (error) {
+      if (draft) await draft.dispose();
+      session = null;
+      $('gate').hidden = false; $('lock').hidden = true;
+      setStatus(error.message || 'Le catalogue ne peut pas être ouvert.');
+      $('password').focus();
+    } finally { $('unlock').disabled = false; }
+  });
+})();
+</script></body></html>
