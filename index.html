@@ -178,10 +178,32 @@
     } finally { port1.close(); }
   }
   const params = salt => ({name:'PBKDF2',hash:'SHA-256',iterations:600000,salt});
-  async function openBundle(material) {
-    const res = await fetch(new URL('coffre.bin',base),{cache:'no-store',credentials:'same-origin'});
+  async function readCipherPart(name) {
+    const res = await fetch(new URL(name,base),{cache:'no-store',credentials:'same-origin'});
     if (!res.ok) throw Error('Le catalogue chiffré est inaccessible. Vérifiez votre connexion.');
-    const bytes = new Uint8Array(await res.arrayBuffer());
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  async function readBundle() {
+    const first = await readCipherPart('coffre.bin');
+    const segmented = utf8.encode('L3SEG01\n');
+    if (!segmented.every((v,i) => v === first[i])) return first;
+    const size = 20 * 1024 * 1024;
+    if (first.length !== size + 12) throw Error('Premier bloc du catalogue incomplet.');
+    const total = new DataView(first.buffer,first.byteOffset,first.byteLength).getUint32(8);
+    if (total <= size) throw Error('Taille du catalogue invalide.');
+    const parts = [first.subarray(12)];
+    for (let offset = size, i = 2; offset < total; offset += size, i++) {
+      const part = await readCipherPart('coffre-' + String(i).padStart(3,'0') + '.bin');
+      if (part.length !== Math.min(size,total - offset)) throw Error('Un bloc du catalogue est incomplet.');
+      parts.push(part);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const part of parts) { bytes.set(part,offset); offset += part.length; }
+    return bytes;
+  }
+  async function openBundle(material) {
+    const bytes = await readBundle();
     if (bytes.length < 52 || !magic.every((v,i) => v === bytes[i])) throw Error('Le fichier du catalogue est incomplet.');
     const aes = await crypto.subtle.deriveKey(params(bytes.subarray(8,24)),material,{name:'AES-GCM',length:256},false,['decrypt']);
     let plain;
