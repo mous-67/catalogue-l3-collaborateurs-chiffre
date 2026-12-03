@@ -19,10 +19,30 @@
     return btoa(str);
   }
   const from64 = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
-  const currentHash = () => location.hash || '#premier-conteneur';
+  const currentHash = () => location.hash || '#accueil';
   function frameHash(hash) {
     if (session && hash && hash !== location.hash) history.replaceState(null,'',location.pathname + location.search + hash);
   }
+  const currentSpace = () => new URL(location.href).searchParams.get('espace') || '';
+  async function changeFrame() {
+    const active = session;
+    if (!active) return;
+    clearTimeout(frameTimer);
+    frame?.remove(); frame = null;
+    const token = hex(entropy(16));
+    Object.assign(active,{space:currentSpace(),token,proof:hex(entropy(16)),clientId:null});
+    await informWorker(token);
+    if (session !== active || token !== active.token) return;
+    frame = document.createElement('iframe');
+    frame.id='workspace'; frame.title='Catalogue et simulateur L3 Médical';
+    frame.allow='web-share; clipboard-write'; frame.referrerPolicy='no-referrer';
+    frame.src=new URL('app/'+token+'/_gate'+currentHash(),base).href;
+    frameTimer=setTimeout(frameFailed,20000);
+    document.body.insertBefore(frame,$('lock'));
+  }
+  window.addEventListener('popstate', () => {
+    if (session && session.space !== currentSpace()) changeFrame().catch(frameFailed);
+  });
   window.addEventListener('hashchange', () => {
     if (frame && frame.contentWindow.location.pathname.startsWith(base.pathname + 'app/') &&
         frame.contentWindow.location.hash !== currentHash()) frame.contentWindow.location.hash = currentHash();
@@ -71,6 +91,16 @@
     document.documentElement.dataset.publication = 'github-pages';
     const access = parent.__l3Gate(window);
     window.__l3Draft = access.storage;
+    window.__l3Navigate = access.navigate;
+    const inner = new URL(location.href);
+    if (access.space) inner.searchParams.set('espace',access.space);
+    history.replaceState(null,'',inner);
+    document.addEventListener('click', event => {
+      const link = event.target.closest('a[data-workspace-link]');
+      if (!link || event.defaultPrevented) return;
+      event.preventDefault();
+      access.navigate(link.dataset.workspaceLink, new URL(link.href).hash || '#accueil');
+    });
     const sync = () => access.route(location.hash);
     addEventListener('hashchange',sync);
     for (const name of ['pushState','replaceState']) {
@@ -86,7 +116,15 @@
     const active = session;
     if (!active || !frame || child !== frame.contentWindow) throw Error('Session expirée.');
     clearTimeout(frameTimer);
-    return {storage:active.storage,route:hash => { if (session === active) frameHash(hash); }};
+    return {storage:active.storage,space:active.space,
+      route:hash => { if (session === active && frame?.contentWindow===child) frameHash(hash); },
+      navigate:(space,hash) => {
+        if (session!==active || frame?.contentWindow!==child || !/^[a-z]{1,24}$/.test(space)) return;
+        const url=new URL(location.href);url.searchParams.set('espace',space);url.hash=hash;
+        if (active.space===space) { child.location.hash=hash; return; }
+        history.pushState(null,'',url);
+        changeFrame().catch(frameFailed);
+      }};
   };
   function waitFor(operation, ms, message) {
     let timer;
@@ -151,10 +189,10 @@
     catch { throw Error('Mot de passe incorrect ou catalogue endommagé.'); }
     return extract(plain);
   }
-  async function makeDraft(material) {
+  async function makeDraft(material, suffix = '') {
     // Stable per publication path so a revised catalogue can reopen an existing
     // encrypted draft. Changing the password selects a new storage slot.
-    const realm = utf8.encode('L3GH/draft/v1|' + base.href);
+    const realm = utf8.encode('L3GH/draft/v1|' + base.href + suffix);
     const keyBytes = new Uint8Array(await crypto.subtle.deriveBits(params(realm),material,512));
     const slot = 'l3-coffre-v1-' + hex(keyBytes.subarray(32,48));
     const key = await crypto.subtle.importKey('raw',keyBytes.subarray(0,32),'AES-GCM',false,['encrypt','decrypt']);
@@ -203,8 +241,8 @@
     }
     return {
       storage:{
-        getItem:name => name === draftName ? value : null,
-        setItem:(name, v) => { if (name === draftName) store(String(v)); }
+        getItem:name => name === draftName + suffix ? value : null,
+        setItem:(name, v) => { if (name === draftName + suffix) store(String(v)); }
       },
       dispose:() => { window.removeEventListener('storage',onStorage); return pending; }
     };
@@ -242,18 +280,15 @@
       const material = await crypto.subtle.importKey('raw',entered,'PBKDF2',false,['deriveKey','deriveBits']);
       entered.fill(0);
       const assets = await openBundle(material);
-      draft = await makeDraft(material);
-      const token = hex(entropy(16));
-      session = {...draft,token,assets,proof:hex(entropy(16)),clientId:null};
-      await informWorker(token);
-      frame = document.createElement('iframe');
-      frame.id = 'workspace'; frame.title = 'Catalogue et simulateur L3 Médical';
-      frame.allow = 'web-share; clipboard-write'; frame.referrerPolicy = 'no-referrer';
-      frame.src = new URL('app/' + token + '/_gate' + currentHash(),base).href;
+      const slots = await Promise.all(['','-consommables','-partenariat'].map(suffix=>makeDraft(material,suffix)));
+      draft = {storage:{
+        getItem:name => slots.map(slot=>slot.storage.getItem(name)).find(value=>value!==null) ?? null,
+        setItem:(name,value) => slots.forEach(slot=>slot.storage.setItem(name,value))
+      },dispose:()=>Promise.all(slots.map(slot=>slot.dispose()))};
+      session = {...draft,assets};
       if (!location.hash) frameHash(currentHash());
-      $('gate').hidden = true; $('lock').hidden = false;
-      frameTimer = setTimeout(frameFailed,20000);
-      document.body.insertBefore(frame,$('lock'));
+      $('gate').hidden=true; $('lock').hidden=false;
+      await changeFrame();
       setStatus('');
     } catch (error) {
       if (draft) await draft.dispose();
